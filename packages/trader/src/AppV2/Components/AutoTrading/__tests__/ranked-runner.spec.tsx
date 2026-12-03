@@ -3,6 +3,7 @@ import { act, configure, fireEvent, render, screen } from '@testing-library/reac
 import { fetchRankedRound } from '@deriv/api';
 import RankedRunner from '../ranked-runner';
 import { selectRankedTrade } from '../ranked-trade';
+import type { RankedQuote } from '../ranked-trade';
 import { getInsightCooldown, InsightRateLimitError, InsightRequestTimeout, sendInsightRequest } from '../tick-insights-data';
 
 jest.mock('../ranked-trade', () => ({
@@ -454,12 +455,14 @@ it('applies server rank decisions between rounds and resets a contract that retu
             dropRanks: ({ 3: [1], 4: [0], 7: [1] } as Record<number, number[]>)[decision++] ?? [],
         }));
         compare.mockImplementation(async (_send, currency, stake, _signal, skipped, onCompared) => {
-            const quotes = ['A', 'B', 'C', 'D', 'E'].filter(symbol => !skipped?.has(symbol)).map(symbol => ({
-                rate: 0.6,
-                expectedPayout: stake * 1.2,
-                time: Date.now(),
-                trade: { symbol, candidate: 'CALL', currency, stake, ticks: 1, payout: stake * 2 },
-            }));
+            const quotes = ['A', 'B', 'C', 'D', 'E']
+                .filter(symbol => !skipped?.has(symbol))
+                .map<RankedQuote>(symbol => ({
+                    rate: 0.6,
+                    expectedPayout: stake * 1.2,
+                    time: Date.now(),
+                    trade: { family: 'digital', symbol, candidate: 'CALL', currency, stake, ticks: 1, payout: stake * 2 },
+                }));
             onCompared?.(quotes);
             return quotes[0];
         });
