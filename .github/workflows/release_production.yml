@@ -35,6 +35,17 @@ jobs:
     - name: Extract version
       id: extract_version
       run: echo "RELEASE_VERSION=${version}" >> $GITHUB_OUTPUT
+    - name: Prepare private Pages policy
+      env:
+        RANKED_POLICY_SOURCE: ${{ secrets.RANKED_POLICY_SOURCE }}
+      run: |
+        if [ -z "$RANKED_POLICY_SOURCE" ]; then
+          echo "Missing RANKED_POLICY_SOURCE"
+          exit 1
+        fi
+        mkdir -p packages/core/premium/private
+        printf '%s\n' "$RANKED_POLICY_SOURCE" > packages/core/premium/private/ranked-policy.mjs
+        node --check packages/core/premium/private/ranked-policy.mjs >/dev/null 2>&1
     - name: Publish to Cloudflare Pages Production
       uses: "./.github/actions/publish_to_pages_production"
       with:

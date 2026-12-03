@@ -1,4 +1,5 @@
 import React from 'react';
+import { fetchRankedRound } from '@deriv/api';
 import { getDecimalPlaces, useWS } from '@deriv/shared';
 import { localize } from '@deriv-com/translations';
 import { candidateLabel } from './insights-compare';
@@ -31,6 +32,7 @@ type Props = {
 };
 type ReviewDecision = RankedQuote | 'batch' | null;
 type RankedSlot = { rank: number; quote: RankedQuote };
+type ContractPerformance = { trade: TInsightTrade; wins: number; settled: number };
 const rankSelections = { all: [0, 1, 2], topTwo: [0, 1], first: [0], second: [1], third: [2] };
 const ROUND_SPACING_MS = 7000;
 const ROUNDS_PER_ANALYSIS = 3;
@@ -64,7 +66,6 @@ export default function RankedRunner({
     const [method, setMethod] = React.useState('fixed');
     const [mode, setMode] = React.useState('automatic');
     const [rankSelection, setRankSelection] = React.useState<RankSelection>('all');
-    const [alternateLosers, setAlternateLosers] = React.useState(false);
     const [onlyGroup, setOnlyGroup] = React.useState<RankedContractGroup | ''>('');
     const [excludeGroup, setExcludeGroup] = React.useState<RankedContractGroup | ''>('');
     const [review, setReview] = React.useState<{ quotes: RankedQuote[]; batchSize: number }>();
@@ -144,7 +145,8 @@ export default function RankedRunner({
                     );
                 let net = 0,
                     amount = stake;
-                let winners = new Map<number, TInsightTrade>();
+                const performanceByRank = new Map<number, ContractPerformance>();
+                const replacementRanks = new Set<number>();
                 let nextRoundAt = 0;
                 let rounds = 0;
                 let settledRounds = 0;
@@ -159,6 +161,24 @@ export default function RankedRunner({
                 };
                 const skipped = new Set<string>();
                 const round = (value: number) => Number(value.toFixed(decimals));
+                const minorUnits = (value: number) => Math.round(value * 10 ** decimals);
+                const decideRound = (
+                    placedStake: number,
+                    roundProfit: number,
+                    results: { rank: number; wins: number; settled: number }[]
+                ) =>
+                    waitForInsightRequest(
+                        fetchRankedRound({
+                            method,
+                            baseStake: minorUnits(stake),
+                            targetStake: minorUnits(amount),
+                            placedStake: minorUnits(placedStake),
+                            roundProfit: minorUnits(roundProfit),
+                            net: minorUnits(net),
+                            results,
+                        }, signal),
+                        localize('FancyTrading decisions are unavailable.')
+                    );
                 const floorStake = (value: number) => {
                     const rounded = round(value);
                     return rounded > value ? round(rounded - 10 ** -decimals) : rounded;
@@ -169,6 +189,13 @@ export default function RankedRunner({
                     const group = rankedContractGroup(trade.candidate);
                     return !!group && (!onlyGroup || group === onlyGroup) && group !== excludeGroup;
                 };
+                const takeReplacement = (rank: number) => {
+                    const index = reserves.findIndex(quote => fresh(quote.time) && matchesFilter(quote));
+                    if (index < 0) return undefined;
+                    replacementRanks.delete(rank);
+                    return reserves.splice(index, 1)[0];
+                };
+                await decideRound(stake, 0, []);
                 while (!signal.aborted && !stopping.current) {
                     const remaining = Math.min(stopLimit, round(net + stopLimit));
                     if (net >= tp || remaining <= 0) break;
@@ -194,11 +221,11 @@ export default function RankedRunner({
                         await waitWithCountdown(spacing);
                         continue;
                     }
-                    amount = Math.min(amount, remaining);
-                    if (rounds === ROUNDS_PER_ANALYSIS || topQuotes.some(({ quote }) => !fresh(quote.time))) {
+                    if (rounds === ROUNDS_PER_ANALYSIS) {
                         rounds = 0;
                         topQuotes = [];
                     }
+                    if (topQuotes.some(({ quote }) => !fresh(quote.time))) topQuotes = [];
                     if (!topQuotes.length) {
                         setStatus('Comparing live contracts. Session P/L ' + net + ' ' + currency);
                         let pick: RankedQuote | undefined;
@@ -207,14 +234,14 @@ export default function RankedRunner({
                             pick = await selectRankedTrade(
                                 payload => waitForInsightRequest(send(payload), 'Comparison request timed out.'),
                                 currency,
-                                amount,
+                                Math.min(amount, remaining),
                                 signal,
                                 skipped,
                                 quotes => {
                                     compared = quotes;
                                 },
                                 symbol,
-                                [...winners.values()]
+                                [...performanceByRank.values()].map(({ trade }) => trade)
                             );
                         } catch (error) {
                             if (latest.current.reconnecting) continue;
@@ -228,7 +255,10 @@ export default function RankedRunner({
                             continue;
                         }
                         if (signal.aborted || stopping.current) break;
-                        if (!pick) {
+                        const available = (compared.length ? compared : pick ? [pick] : []).filter(
+                            quote => !skipped.has(rankedTradeKey(quote.trade))
+                        );
+                        if (!available.length) {
                             skipped.clear();
                             setStatus(
                                 'No eligible live quote at this stake. Retrying. Session P/L ' + net + ' ' + currency
@@ -237,13 +267,19 @@ export default function RankedRunner({
                             continue;
                         }
                         const repeatQuotes = new Map<number, RankedQuote>();
-                        for (const [rank, trade] of winners) {
-                            const quote = compared.find(item => rankedTradeKey(item.trade) === rankedTradeKey(trade));
+                        for (const [rank, { trade }] of performanceByRank) {
+                            const quote = available.find(item => rankedTradeKey(item.trade) === rankedTradeKey(trade));
                             if (quote) repeatQuotes.set(rank, quote);
+                            else performanceByRank.delete(rank);
                         }
                         const repeatSet = new Set(repeatQuotes.values());
-                        reserves = (compared.length ? compared : [pick]).filter(quote => !repeatSet.has(quote));
+                        reserves = available.filter(quote => !repeatSet.has(quote));
+                        for (const rank of replacementRanks) {
+                            const quote = takeReplacement(rank);
+                            if (quote) repeatQuotes.set(rank, quote);
+                        }
                         topQuotes = rankSelections.all.flatMap(rank => {
+                            if (replacementRanks.has(rank)) return [];
                             const quote = repeatQuotes.get(rank) ?? reserves.shift();
                             return quote ? [{ rank, quote }] : [];
                         });
@@ -303,7 +339,10 @@ export default function RankedRunner({
                         if (signal.aborted || stopping.current) break;
                         setReview(undefined);
                         if (decision === null) {
-                            batch.forEach(quote => skipped.add(rankedTradeKey(quote.trade)));
+                            for (const { rank, quote } of eligible) {
+                                skipped.add(rankedTradeKey(quote.trade));
+                                performanceByRank.delete(rank);
+                            }
                             topQuotes = [];
                             rounds = 0;
                         }
@@ -400,8 +439,7 @@ export default function RankedRunner({
                         await waitWithCountdown(REQUEST_SPACING_MS);
                     }
                     let batchProfit = 0;
-                    const nextWinners = new Map<number, TInsightTrade>();
-                    const losingRanks: number[] = [];
+                    const settledContracts: { rank: number; wins: number; settled: number }[] = [];
                     while (open.size && !signal.aborted) {
                         if (latest.current.reconnecting) {
                             setStatus(localize('Waiting for Deriv to reconnect to check open contracts.'));
@@ -445,8 +483,13 @@ export default function RankedRunner({
                                 const profit = Number(position.profit);
                                 batchProfit = round(batchProfit + profit);
                                 const rank = topQuotes.find(slot => slot.quote === quote)?.rank;
-                                if (profit > 0 && rank !== undefined) nextWinners.set(rank, quote.trade);
-                                if (profit < 0 && rank !== undefined) losingRanks.push(rank);
+                                if (rank !== undefined) {
+                                    const previous = performanceByRank.get(rank);
+                                    const wins = (previous?.wins ?? 0) + Number(profit > 0);
+                                    const settled = (previous?.settled ?? 0) + 1;
+                                    performanceByRank.set(rank, { trade: quote.trade, wins, settled });
+                                    settledContracts.push({ rank, wins, settled });
+                                }
                                 open.delete(id);
                                 saveOutstanding();
                             }
@@ -459,14 +502,27 @@ export default function RankedRunner({
                     if (purchased && !signal.aborted) {
                         net = round(net + batchProfit);
                         setLastRound({ number: ++settledRounds, profit: batchProfit, net });
-                        winners = nextWinners;
-                        amount = method === 'martingale' && batchProfit < 0 ? round(roundStake * 2) : stake;
+                        if (stopping.current || net >= tp || net <= -stopLimit) break;
+                        const decision = await decideRound(roundStake, batchProfit, settledContracts);
+                        if (signal.aborted || stopping.current) break;
+                        amount = decision.nextStake / 10 ** decimals;
+                        for (const rank of decision.dropRanks) {
+                            const contract = performanceByRank.get(rank);
+                            if (!contract) continue;
+                            performanceByRank.delete(rank);
+                            skipped.add(rankedTradeKey(contract.trade));
+                            replacementRanks.add(rank);
+                        }
                         rounds++;
-                        if (alternateLosers && rounds < ROUNDS_PER_ANALYSIS) {
-                            for (const rank of losingRanks) {
-                                const replacement = reserves.findIndex(quote => fresh(quote.time) && matchesFilter(quote));
+                        if (rounds < ROUNDS_PER_ANALYSIS) {
+                            for (const rank of replacementRanks) {
                                 const slot = topQuotes.find(item => item.rank === rank);
-                                if (slot && replacement >= 0) [slot.quote] = reserves.splice(replacement, 1);
+                                const replacement = slot && takeReplacement(rank);
+                                if (slot && replacement) slot.quote = replacement;
+                                else {
+                                    topQuotes = [];
+                                    break;
+                                }
                             }
                         }
                         nextRoundAt =
@@ -531,7 +587,7 @@ export default function RankedRunner({
                 {localize('Strategy')}{' '}
                 <select value={method} disabled={running} onChange={e => setMethod(e.target.value)}>
                     <option value='fixed'>{localize('Fixed stake')}</option>
-                    <option value='martingale'>{localize('Martingale (2x after a loss)')}</option>
+                    <option value='martingale'>{localize('Martingale')}</option>
                 </select>
             </label>
             <label>
@@ -555,18 +611,6 @@ export default function RankedRunner({
                     <option value='third'>{localize('Third only')}</option>
                 </select>
             </label>
-            <button
-                type='button'
-                role='switch'
-                className='tick-insights__toggle'
-                aria-checked={alternateLosers}
-                aria-label={localize('Replace losing contracts between rounds')}
-                disabled={running}
-                onClick={() => setAlternateLosers(value => !value)}
-            >
-                {localize('Replace losing contracts between rounds')}
-                <span aria-hidden='true'>{alternateLosers ? localize('On') : localize('Off')}</span>
-            </button>
             {!excludeGroup && (
                 <label>
                     {localize('Trade only')}{' '}

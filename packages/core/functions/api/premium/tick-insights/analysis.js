@@ -1,29 +1,10 @@
-import { getPremiumAccess, premiumResponse } from '../../../../premium/access.mjs';
+import { getPremiumAccess, premiumResponse, readPremiumJson } from '../../../../premium/access.mjs';
 import { analyzeTickInsights, TICK_INSIGHTS_FEATURE } from '../../../../premium/tick-insights.mjs';
-
-const readInput = async request => {
-    const reader = request.body?.getReader();
-    if (!reader) return null;
-
-    const bytes = new Uint8Array(32768);
-    let size = 0;
-    while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (size + value.length > bytes.length) {
-            await reader.cancel();
-            return null;
-        }
-        bytes.set(value, size);
-        size += value.length;
-    }
-    return JSON.parse(new TextDecoder().decode(bytes.subarray(0, size)));
-};
 
 export const onRequestPost = async ({ request, env }) => {
     let input;
     try {
-        input = await readInput(request);
+        input = await readPremiumJson(request, 32768);
     } catch {
         return premiumResponse({ error: 'Invalid tick sample' }, 400);
     }

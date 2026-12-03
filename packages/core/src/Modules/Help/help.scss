@@ -56,12 +56,34 @@
         color: var(--text-less-prominent);
     }
 
-    &__actions {
+    &__actions,
+    &__lessons {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         gap: 12px;
         margin-top: 16px;
+    }
+
+    &__lessons button[aria-current='step'] {
+        border-color: var(--text-prominent);
+        font-weight: 700;
+    }
+
+    &__video {
+        display: block;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        margin-top: 16px;
+        border-radius: 8px;
+        background: #10131a;
+    }
+
+    &__steps {
+        display: grid;
+        gap: 10px;
+        margin-top: 16px;
+        padding-inline-start: 24px;
     }
 
     a {
@@ -78,5 +100,10 @@
         border: 1px solid var(--border-normal);
         border-radius: 8px;
         cursor: pointer;
+
+        &:active {
+            filter: brightness(0.8);
+            box-shadow: inset 0 0 0 2px currentColor;
+        }
     }
 }

@@ -36,3 +36,24 @@ export const fetchStrategyFinder = async <T>(settings: URLSearchParams, signal: 
     if (!response.ok) throw new Error('Cached market data is unavailable');
     return response.json();
 };
+
+type RankedRound = {
+    method: string;
+    baseStake: number;
+    targetStake: number;
+    placedStake: number;
+    roundProfit: number;
+    net: number;
+    results: { rank: number; wins: number; settled: number }[];
+};
+
+export const fetchRankedRound = async (input: RankedRound, signal: AbortSignal) => {
+    const response = await requestPremium('tick-insights/ranked-round', signal, input);
+    if (!response.ok) throw new Error('FancyTrading decisions are unavailable.');
+    const { nextStake, dropRanks } = await response.json();
+    if (
+        !Number.isSafeInteger(nextStake) || nextStake <= 0 ||
+        !Array.isArray(dropRanks) || dropRanks.some(rank => !input.results.some(result => result.rank === rank))
+    ) throw new Error('Invalid FancyTrading decision.');
+    return { nextStake: nextStake as number, dropRanks: dropRanks as number[] };
+};

@@ -23,6 +23,26 @@ export const isPremiumFeatureKey = feature => typeof feature === 'string' && /^[
 export const premiumResponse = (body, status = 200) =>
     Response.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
 
+export const readPremiumJson = async (request, limit) => {
+    const reader = request.body?.getReader();
+    if (!reader) return null;
+
+    const bytes = new Uint8Array(limit);
+    let size = 0;
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (size + value.length > bytes.length) {
+            await reader.cancel();
+            return null;
+        }
+        bytes.set(value, size);
+        size += value.length;
+    }
+
+    return JSON.parse(new TextDecoder().decode(bytes.subarray(0, size)));
+};
+
 // Use this check in every server endpoint that serves a premium feature.
 export const getPremiumAccess = async (request, env, feature) => {
     if (feature === TICK_INSIGHTS_FEATURE && (env.TICK_INSIGHTS_ACCESS ?? 'free') === 'free') {

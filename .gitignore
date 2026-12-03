@@ -47,3 +47,6 @@ cline_instructions.md
 .roo-config.json
 .ai-rules.md
 .shiftai-commit-data.json
+
+# Private server code injected by the Pages release workflows.
+/packages/core/premium/private/

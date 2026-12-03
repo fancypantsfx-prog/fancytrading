@@ -75,7 +75,11 @@ const mockHost = {
     ui: { is_switching_account: false },
 };
 jest.mock('mobx-react-lite', () => ({ observer: (component) => component }));
-jest.mock('@deriv/api', () => ({ fetchPremiumAccess: jest.fn(), fetchStrategyFinder: jest.fn() }));
+jest.mock('@deriv/api', () => ({
+    fetchPremiumAccess: jest.fn(),
+    fetchStrategyFinder: jest.fn(),
+    fetchRankedRound: jest.fn(async ({ baseStake }) => ({ nextStake: baseStake, dropRanks: [] })),
+}));
 jest.mock('@deriv/shared', () => ({
     getPlatformLogo: () => 'brand/platform-logo.svg',
     useWS: () => mockWS,

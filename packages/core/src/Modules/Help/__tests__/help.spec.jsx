@@ -20,15 +20,28 @@ it('runs the tutorial and sends account creation through the shared registration
             <Help />
         </MemoryRouter>
     );
-    const tutorial = within(screen.getByRole('region', { name: 'Trading tutorial' }));
-    expect(tutorial.getByRole('heading', { name: 'Open your demo account' })).toBeInTheDocument();
+    const tutorial = within(screen.getByRole('region', { name: 'FancyTrading tutorial' }));
+    expect(tutorial.getByRole('heading', { name: 'Fancy Finder' })).toBeInTheDocument();
+    expect(tutorial.getByLabelText('Fancy Finder').querySelector('source')).toHaveAttribute(
+        'src',
+        '/brand/tutorials/fancy-finder.webm'
+    );
     fireEvent.click(tutorial.getByRole('button', { name: 'Create a Deriv account' }));
     expect(redirectToSignUp).toHaveBeenCalledTimes(1);
-    for (const title of ['Find a contract', 'Compare setups', 'Try Fancy Probs']) {
-        fireEvent.click(tutorial.getByRole('button', { name: 'Next step' }));
+    for (const [title, id] of [
+        ['Compare', 'compare'],
+        ['FancyTrading', 'ranked-trading'],
+    ]) {
+        fireEvent.click(tutorial.getByRole('button', { name: 'Next part' }));
         expect(tutorial.getByRole('heading', { name: title })).toBeInTheDocument();
+        expect(tutorial.getByLabelText(title).querySelector('source')).toHaveAttribute(
+            'src',
+            `/brand/tutorials/${id}.webm`
+        );
     }
     expect(tutorial.getByRole('link', { name: 'Open trading' })).toHaveAttribute('href', '/');
     fireEvent.click(tutorial.getByRole('button', { name: 'Restart tutorial' }));
-    expect(tutorial.getByRole('heading', { name: 'Open your demo account' })).toBeInTheDocument();
+    expect(tutorial.getByRole('heading', { name: 'Fancy Finder' })).toBeInTheDocument();
+    fireEvent.click(tutorial.getByRole('button', { name: 'Compare' }));
+    expect(tutorial.getByRole('button', { name: 'Compare' })).toHaveAttribute('aria-current', 'step');
 });

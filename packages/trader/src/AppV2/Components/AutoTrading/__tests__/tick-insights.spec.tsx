@@ -126,6 +126,8 @@ it('removes a setup from its result and clears the remaining selections', async 
         </FancyTradingDialogContext.Provider>
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Add to Compare' }));
+    expect(screen.queryByRole('rowheader', { name: /Fall/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/Fall added to Compare/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Compare (1)' }));
     fireEvent.click(screen.getByRole('button', { name: 'Add setup' }));
     const heading = await screen.findByRole('heading', { name: /Fall.*5 ticks/ });
@@ -140,6 +142,7 @@ it('removes a setup from its result and clears the remaining selections', async 
     fireEvent.click(await screen.findByRole('button', { name: 'Add to Compare' }));
     fireEvent.click(screen.getByRole('button', { name: 'Clear Compare' }));
     expect(screen.getByRole('button', { name: 'Compare (0)' })).toBeInTheDocument();
+    expect(screen.getByRole('rowheader', { name: /Fall/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Fancy Strategy Finder' })).toHaveAttribute('aria-pressed', 'true');
 });
 

@@ -130,6 +130,8 @@ const InsightsPanel = ({
     const [scanError, setScanError] = React.useState('');
     const [busy, setBusy] = React.useState(false);
     const [view, setView] = React.useState<'finder' | 'compare' | 'trade'>('finder');
+    const compareButton = React.useRef<HTMLButtonElement>(null);
+    const [compareNotice, setCompareNotice] = React.useState('');
     const [markets, setMarkets] = React.useState<{ symbol: string; label: string }[]>([]);
     const request = React.useRef<AbortController>();
     const [pageVisible, setPageVisible] = React.useState(() => !document.hidden);
@@ -215,9 +217,12 @@ const InsightsPanel = ({
     const tickOptions = rankedTicks?.length
         ? finderTickOptions.filter(duration => rankedTicks.includes(duration) || duration === Number(ticks))
         : finderTickOptions;
-    const finderRows = finderGroup === 'rise_fall'
+    const rankedRows = finderGroup === 'rise_fall'
         ? report?.rows.filter(({ historical }) => historical.hits / historical.count < 0.9)
         : report?.rows;
+    const finderRows = rankedRows?.filter(
+        row => !starred.some(setup => setup.symbol === row.symbol && setup.candidate === row.candidate)
+    );
 
     const scanPaused = !!draft || busy;
     React.useEffect(() => {
@@ -661,10 +666,14 @@ const InsightsPanel = ({
                     )}
                 />
                 <button
+                    ref={compareButton}
                     type='button'
                     aria-pressed={view === 'compare'}
                     disabled={busy}
-                    onClick={() => setView('compare')}
+                    onClick={() => {
+                        setCompareNotice('');
+                        setView('compare');
+                    }}
                 >
                     {localize('Compare')} ({starred.length})
                 </button>
@@ -690,7 +699,14 @@ const InsightsPanel = ({
                 />
             )}
             {view === 'finder' && starred.length > 0 && (
-                <button type='button' disabled={busy} onClick={() => setStarred([])}>
+                <button
+                    type='button'
+                    disabled={busy}
+                    onClick={() => {
+                        setStarred([]);
+                        setCompareNotice('');
+                    }}
+                >
                     {localize('Clear Compare')}
                 </button>
             )}
@@ -902,6 +918,7 @@ const InsightsPanel = ({
                 />
             )}
             {view === 'finder' && purchase_block && <p role='status'>{purchase_block}</p>}
+            {view === 'finder' && <div role='status'>{starred.length > 0 && compareNotice}</div>}
             {view === 'finder' && report && (
                 <>
                     {execution_block && execution_block !== purchase_block && <p role='status'>{execution_block}</p>}
@@ -959,19 +976,21 @@ const InsightsPanel = ({
                                             </button>
                                             <button
                                                 type='button'
-                                                disabled={
-                                                    starred.length >= 4 ||
-                                                    starred.some(
-                                                        setup =>
-                                                            setup.symbol === row.symbol &&
-                                                            setup.candidate === row.candidate
-                                                    )
-                                                }
-                                                onClick={() => {
+                                                disabled={busy || starred.length >= 4}
+                                                onClick={event => {
+                                                    if (document.activeElement === event.currentTarget) {
+                                                        compareButton.current?.focus({ preventScroll: true });
+                                                    }
                                                     setStarred([
                                                         ...starred,
                                                         { symbol: row.symbol, candidate: row.candidate },
                                                     ]);
+                                                    setCompareNotice(
+                                                        localize('{{market}} {{contract}} added to Compare.', {
+                                                            market: row.label || row.symbol,
+                                                            contract: candidateLabel(row.candidate),
+                                                        })
+                                                    );
                                                     if (durations.length < 4)
                                                         setDurations([...new Set([...durations, report.ticks])]);
                                                 }}
@@ -986,7 +1005,9 @@ const InsightsPanel = ({
                     </div>
                     {!finderRows?.length && !loadingScan && (
                         <p role='status'>
-                            {localize('No ranked contracts are available for these settings yet.')}
+                            {rankedRows?.length
+                                ? localize('All ranked contracts for these settings are in Compare.')
+                                : localize('No ranked contracts are available for these settings yet.')}
                         </p>
                     )}
                 </>

@@ -1,5 +1,6 @@
 import React from 'react';
 import { act, configure, fireEvent, render, screen } from '@testing-library/react';
+import { fetchRankedRound } from '@deriv/api';
 import RankedRunner from '../ranked-runner';
 import { selectRankedTrade } from '../ranked-trade';
 import { getInsightCooldown, InsightRateLimitError, InsightRequestTimeout, sendInsightRequest } from '../tick-insights-data';
@@ -11,6 +12,7 @@ jest.mock('../ranked-trade', () => ({
     selectRankedTrade: jest.fn(),
 }));
 const mockSend = jest.fn();
+jest.mock('@deriv/api', () => ({ fetchRankedRound: jest.fn() }));
 jest.mock('@deriv/shared', () => ({ getDecimalPlaces: () => 2, useWS: () => ({ send: mockSend }) }));
 jest.mock('../tick-insights-data', () => ({
     ...jest.requireActual('../tick-insights-data'),
@@ -22,6 +24,10 @@ jest.mock('../tick-insights-data', () => ({
 configure({ asyncUtilTimeout: 5000 });
 
 beforeEach(() => {
+    jest.mocked(fetchRankedRound).mockReset().mockImplementation(async ({ baseStake }) => ({
+        nextStake: baseStake,
+        dropRanks: [],
+    }));
     Object.defineProperty(navigator, 'locks', {
         configurable: true,
         value: {
@@ -43,13 +49,24 @@ const finishRun = async (duration: number, status: string) => {
 
 it.each([
     ['fixed', [10, 10, 10, 4.99]],
-    ['martingale', [10, 20, 4.99]],
+    ['martingale', [10, 17, 7.99]],
 ])('settles each purchase and adjusts the stake using %s', async (method, expectedStakes) => {
-    (selectRankedTrade as jest.Mock).mockImplementation(async (_, currency, stake) => ({
+    const decisions = jest.mocked(fetchRankedRound);
+    if (method === 'martingale') {
+        decisions.mockResolvedValueOnce({ nextStake: 1000, dropRanks: [] });
+        decisions.mockResolvedValueOnce({ nextStake: 1700, dropRanks: [] });
+        decisions.mockResolvedValueOnce({ nextStake: 3800, dropRanks: [] });
+    } else {
+        decisions.mockResolvedValueOnce({ nextStake: 1000, dropRanks: [] });
+        decisions.mockResolvedValueOnce({ nextStake: 1000, dropRanks: [] });
+        decisions.mockResolvedValueOnce({ nextStake: 1000, dropRanks: [] });
+        decisions.mockResolvedValueOnce({ nextStake: 1000, dropRanks: [0] });
+    }
+    (selectRankedTrade as jest.Mock).mockImplementation(async (_, currency, stake, _signal, skipped) => ({
         rate: 0.7,
         expectedPayout: stake * 1.4,
         time: Date.now(),
-        trade: { symbol: 'R_50', candidate: 'CALL', currency, stake, ticks: 1, payout: stake * 2 },
+        trade: { symbol: skipped.has('R_50') ? 'R_25' : 'R_50', candidate: 'CALL', currency, stake, ticks: 1, payout: stake * 2 },
     }));
     const stakes: number[] = [];
     mockSend.mockImplementation(async ({ contract_id }) => ({
@@ -426,39 +443,67 @@ it('counts down a quote timeout and waits seven seconds after settlement before 
     }
 });
 
-it('replaces only losing ranks with unused eligible contracts from the same analysis', async () => {
+it('applies server rank decisions between rounds and resets a contract that returns', async () => {
     jest.useFakeTimers();
     try {
-        mockRankings(['CALL', 'PUT', 'DIGITEVEN', 'CALL', 'PUT']);
         const compare = jest.mocked(selectRankedTrade);
         compare.mockClear();
-        mockSend.mockImplementation(async ({ contract_id }) => ({
-            proposal_open_contract: { contract_id, is_sold: 1, profit: contract_id % 2 ? 3 : -1 },
+        let decision = 0;
+        jest.mocked(fetchRankedRound).mockImplementation(async ({ baseStake }) => ({
+            nextStake: baseStake,
+            dropRanks: ({ 3: [1], 4: [0], 7: [1] } as Record<number, number[]>)[decision++] ?? [],
         }));
-        let id = 0;
-        const buy = jest.fn(async (_trade, _signal, guard) => {
-            guard();
-            return String(++id);
+        compare.mockImplementation(async (_send, currency, stake, _signal, skipped, onCompared) => {
+            const quotes = ['A', 'B', 'C', 'D', 'E'].filter(symbol => !skipped?.has(symbol)).map(symbol => ({
+                rate: 0.6,
+                expectedPayout: stake * 1.2,
+                time: Date.now(),
+                trade: { symbol, candidate: 'CALL', currency, stake, ticks: 1, payout: stake * 2 },
+            }));
+            onCompared?.(quotes);
+            return quotes[0];
         });
-        render(<RankedRunner currency='USD' stake={5} account='alternate-losses' block='' buy={buy} />);
+        const outcomes: Record<string, number[]> = {
+            A: [3, 3, -1, -1],
+            B: [-1, 3, 0, -1, -1, 3],
+            C: [-1, 3, 3, -1],
+        };
+        const profits: number[] = [];
+        mockSend.mockImplementation(async ({ contract_id }) => ({
+            proposal_open_contract: { contract_id, is_sold: 1, profit: profits[contract_id - 1] },
+        }));
+        const buy = jest.fn(async (trade, _signal, guard) => {
+            guard();
+            profits.push(outcomes[trade.symbol]?.shift() ?? 3);
+            return String(profits.length);
+        });
+        render(<RankedRunner currency='USD' stake={5} account='contract-performance' block='' buy={buy} />);
         fireEvent.change(screen.getByLabelText(/Stop loss/), { target: { value: '30' } });
-        fireEvent.change(screen.getByLabelText(/Take profit/), { target: { value: '6' } });
+        fireEvent.change(screen.getByLabelText(/Take profit/), { target: { value: '200' } });
         fireEvent.change(screen.getByLabelText('Rank selection'), { target: { value: 'topTwo' } });
-        fireEvent.change(screen.getByLabelText('Trade only'), { target: { value: 'rise_fall' } });
-        const toggle = screen.getByRole('switch', { name: 'Replace losing contracts between rounds' });
-        expect(toggle).toHaveAttribute('aria-checked', 'false');
-        fireEvent.click(toggle);
-        expect(toggle).toHaveAttribute('aria-checked', 'true');
         await act(async () => fireEvent.click(screen.getByText('Start trading')));
-        await act(async () => jest.advanceTimersByTimeAsync(14000));
-        expect(screen.getByText('Run stopped. Session P/L 6 USD')).toBeInTheDocument();
-        expect(compare).toHaveBeenCalledTimes(1);
+        await act(async () => jest.advanceTimersByTimeAsync(117000));
+        expect(compare).toHaveBeenCalledTimes(4);
         expect(buy.mock.calls.map(([trade]) => trade.symbol)).toEqual([
-            'Market 1', 'Market 2', 'Market 1', 'Market 4', 'Market 1', 'Market 5',
+            'A', 'B', 'A', 'B', 'A', 'B',
+            'A', 'C', 'E', 'C', 'E', 'C',
+            'E', 'C', 'E', 'B', 'E', 'B',
+            'E', 'B',
         ]);
+        await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Stop run' })));
     } finally {
         jest.useRealTimers();
     }
+});
+
+it('stops before buying if the server cannot supply trading decisions', async () => {
+    jest.mocked(fetchRankedRound).mockRejectedValueOnce(new Error('FancyTrading decisions are unavailable.'));
+    const buy = jest.fn();
+    render(<RankedRunner currency='USD' stake={5} account='unavailable-decisions' block='' buy={buy} />);
+    fireEvent.change(screen.getByLabelText(/Stop loss/), { target: { value: '30' } });
+    fireEvent.click(screen.getByText('Start trading'));
+    expect(await screen.findByText('FancyTrading decisions are unavailable.')).toBeInTheDocument();
+    expect(buy).not.toHaveBeenCalled();
 });
 
 it('stops and leaves a pending purchase record if a timeout happens after submission', async () => {
