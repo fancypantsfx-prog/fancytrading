@@ -701,8 +701,6 @@ export default function RankedRunner({
             )}
             <button
                 type='button'
-                className='tick-insights__run-button'
-                data-running={running}
                 disabled={!running && (!!block || reconnecting)}
                 onClick={() => {
                     if (running) {

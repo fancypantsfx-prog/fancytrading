@@ -214,7 +214,7 @@ describe('<Sidebar />', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Close FancyTrading' }));
         expect(fancyTrading).toHaveAttribute('aria-expanded', 'false');
-        expect(dialog).not.toBeVisible();
+        expect(dialog).not.toBeInTheDocument();
     });
 
     it('should not render Positions and Reports when user is not logged in', () => {

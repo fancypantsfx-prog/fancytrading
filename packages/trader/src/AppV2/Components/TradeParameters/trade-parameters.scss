@@ -21,12 +21,12 @@
         bottom: 5.6rem; // HEIGHT.BOTTOM_NAV
         left: 0;
         right: 0;
-        background: var(--fancy-paper);
+        background: var(--semantic-color-slate-solid-surface-frame-mid);
         transition: all 0.3s ease-in-out;
         padding: 0 var(--core-spacing-400);
-        border-radius: 6px 6px 0 0;
-        box-shadow: 0 -6px 20px var(--fancy-shadow);
-        border-block-start: 1px solid var(--fancy-sky);
+        border-radius: var(--core-spacing-800) var(--core-spacing-800) 0 0;
+        box-shadow: 0 -2px 4px 0 rgba(0, 0, 0, 0.08);
+        border-top: 1px solid var(--color-surface-border);
         z-index: 20;
         touch-action: manipulation; // Prevents double-tap zoom and hover states on touch
 

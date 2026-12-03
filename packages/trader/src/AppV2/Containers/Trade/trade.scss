@@ -6,7 +6,6 @@
     padding-left: 0;
     transition: padding-left 0.3s cubic-bezier(0.4, 0, 0.2, 1);
     box-sizing: border-box;
-    background-color: var(--fancy-paper);
 
     @include mobile-screen {
         height: unset;
@@ -31,9 +30,8 @@
         justify-content: space-between;
         height: 6.5rem;
         padding-right: 1.6rem;
-        background-color: var(--fancy-mist);
-        border-block-start: 2px solid var(--fancy-sky);
-        border-block-end: 1px solid var(--fancy-line);
+        background-color: var(--semantic-color-slate-solid-surface-frame-low);
+        border-bottom: 1px solid var(--semantic-color-monochrome-border-normal-mid);
         position: relative;
 
         &:after {
@@ -66,18 +64,13 @@
         grid-template-columns: 1fr minmax(0, 28rem);
         position: relative;
         height: calc(100vh - 6.4rem);
-
-        > .trade-params {
-            background-color: var(--fancy-paper);
-            border-inline-start: 1px solid var(--fancy-line);
-        }
     }
 
     &__trade-types {
         position: relative;
         width: calc(100vw - 7.2rem - 28rem);
         padding-right: 5.6rem;
-        background-color: var(--fancy-mist);
+        background-color: var(--semantic-color-slate-solid-surface-frame-low);
         display: flex;
         align-items: center;
         gap: var(--core-spacing-400);
@@ -91,8 +84,6 @@
             width: 100vw;
             inset-inline-start: calc(-1 * var(--core-spacing-400));
             padding: var(--core-spacing-400) var(--core-spacing-800);
-            border-block-start: 2px solid var(--fancy-sky);
-            border-block-end: 1px solid var(--fancy-line);
         }
 
         &::-webkit-scrollbar {
@@ -161,18 +152,6 @@
         display: flex;
         align-items: center;
         gap: 0.4rem;
-
-        > button[aria-haspopup='dialog']:first-child {
-            border-color: var(--fancy-green);
-            border-radius: 4px;
-            color: var(--fancy-green);
-            font-weight: 700;
-
-            &:hover:not(:disabled),
-            &[aria-expanded='true'] {
-                background: var(--fancy-mist);
-            }
-        }
     }
     &__guide {
         height: 3.2rem;

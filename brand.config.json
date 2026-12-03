@@ -47,13 +47,13 @@
         "production": "api.deriv.com"
     },
 "colors": {
-    "primary": "#12614F",
-    "secondary": "#197459",
-    "tertiary": "#2B638C",
+    "primary": "#087943",
+    "secondary": "#097648",
+    "tertiary": "#248322",
     "danger": "#D32F2F",
-    "success": "#197459",
+    "success": "#097648",
     "warning": "#F9A825",
-    "info": "#2B638C",
+    "info": "#2196F3",
     "neutral": "#6B7280",
     "black": "#111827",
     "white": "#FFFFFF"

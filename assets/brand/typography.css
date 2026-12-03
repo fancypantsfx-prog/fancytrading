@@ -1,28 +1,7 @@
-:root {
-    --fancy-display-font: 'Bodoni Moda', Didot, 'Bodoni MT', Georgia, serif;
-    --fancy-interface-font: 'DM Sans', 'Helvetica Neue', Arial, sans-serif;
-    --fancy-sky: #6cabdd;
-    --fancy-ink: #162c3c;
-    --fancy-paper: #fbfcfe;
-    --fancy-mist: #eef5fb;
-    --fancy-line: #c9dce9;
-    --fancy-blue-text: #245a81;
-    --fancy-green: #12614f;
-    --fancy-green-hover: #0e4d3f;
-    --fancy-action-text: #fff;
-    --fancy-shadow: rgb(16 46 66 / 18%);
-}
-
-.theme--dark {
-    --fancy-ink: #f0f6fa;
-    --fancy-paper: #101c26;
-    --fancy-mist: #192c3b;
-    --fancy-line: #365367;
-    --fancy-blue-text: #a3d5fa;
-    --fancy-green: #8ad5bc;
-    --fancy-green-hover: #a5e5d0;
-    --fancy-action-text: #142e27;
-    --fancy-shadow: rgb(0 0 0 / 40%);
+@font-face {
+    font-family: 'Rubik Bubbles';
+    src: url('./rubik-bubbles.ttf') format('truetype');
+    font-display: swap;
 }
 
 .theme--dark .tick-insights__brand img {
