@@ -132,7 +132,7 @@ export const formatInsightMoney = (amount: number, currency: string) =>
         ? amount.toLocaleString(undefined, { style: 'currency', currency })
         : [amount.toLocaleString(), currency].filter(Boolean).join(' ');
 
-type TMarketData = {
+export type TMarketData = {
     active_symbols?: {
         underlying_symbol: string;
         underlying_symbol_name?: string;

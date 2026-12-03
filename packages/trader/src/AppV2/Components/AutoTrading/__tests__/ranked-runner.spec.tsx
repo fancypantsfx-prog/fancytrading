@@ -48,6 +48,86 @@ const finishRun = async (duration: number, status: string) => {
     }
 };
 
+it('stops before another scan when only two cents are left under the stop loss', async () => {
+    mockRankings(['CALL', 'DIGITEVEN', 'DIGITOVER:5']);
+    const compare = jest.mocked(selectRankedTrade);
+    compare.mockClear();
+    mockSend.mockImplementation(async ({ contract_id }) => ({
+        proposal_open_contract: { contract_id, is_sold: 1, profit: -6.66 },
+    }));
+    let id = 0;
+    const buy = jest.fn(async (_trade, _signal, guard) => {
+        guard();
+        return String(++id);
+    });
+    render(<RankedRunner currency='USD' stake={10} account='exhausted-budget' block='' buy={buy} />);
+    fireEvent.change(screen.getByLabelText(/Stop loss/), { target: { value: '20' } });
+    await finishRun(40000, 'Run stopped. Session P/L -19.98 USD');
+    expect(buy.mock.calls.map(([trade]) => trade.stake)).toEqual([6.66, 6.66, 6.66]);
+    expect(compare).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('timer')).not.toBeInTheDocument();
+});
+
+it('buys only the contracts the remaining budget can fund at a valid stake', async () => {
+    mockRankings(['CALL', 'DIGITEVEN', 'DIGITOVER:5']);
+    mockSend.mockResolvedValue({ proposal_open_contract: { contract_id: 1, is_sold: 1, profit: 1 } });
+    const buy = jest.fn(async (_trade, _signal, guard) => {
+        guard();
+        return '1';
+    });
+    render(<RankedRunner currency='USD' stake={10} account='one-affordable-rank' block='' buy={buy} />);
+    fireEvent.change(screen.getByLabelText(/Stop loss/), { target: { value: '0.61' } });
+    fireEvent.change(screen.getByLabelText(/Take profit/), { target: { value: '1' } });
+    await finishRun(0, 'Run stopped. Session P/L 1 USD');
+    expect(buy).toHaveBeenCalledTimes(1);
+    expect(buy.mock.calls[0][0]).toMatchObject({ stake: 0.6, symbol: 'Market 1' });
+});
+
+it('cancels ranking requests when the run is stopped manually', async () => {
+    jest.mocked(selectRankedTrade).mockImplementationOnce((_send, _currency, _stake, signal) =>
+        new Promise(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }))
+    );
+    const buy = jest.fn();
+    render(<RankedRunner currency='USD' stake={5} account='stop-while-ranking' block='' buy={buy} />);
+    fireEvent.change(screen.getByLabelText(/Stop loss/), { target: { value: '20' } });
+    fireEvent.click(screen.getByText('Start trading'));
+    await screen.findByText(/Comparing live contracts/);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop run' }));
+    expect(await screen.findByText('Run stopped. Session P/L 0 USD')).toBeInTheDocument();
+    expect(buy).not.toHaveBeenCalled();
+});
+
+it('rounds the requested stake and retries at the broker minimum when it fits the budget', async () => {
+    const compare = jest.mocked(selectRankedTrade);
+    compare.mockClear();
+    compare.mockImplementation(async (send, currency, stake) => {
+        const { error } = await send({ proposal: 1, amount: stake });
+        if (error) return undefined;
+        return {
+            rate: 0.6,
+            expectedPayout: stake * 1.2,
+            time: Date.now(),
+            trade: { family: 'digital', symbol: 'R_50', candidate: 'CALL', currency, stake, ticks: 1, payout: stake * 2 },
+        };
+    });
+    mockSend.mockImplementation(async ({ proposal, amount, contract_id }) => {
+        if (proposal === 1) {
+            return amount < 0.5 ? { error: { code: 'StakeTooLow', details: { min_stake: '0.50' } } } : {};
+        }
+        return { proposal_open_contract: { contract_id, is_sold: 1, profit: 1 } };
+    });
+    const buy = jest.fn(async (_trade, _signal, guard) => {
+        guard();
+        return '1';
+    });
+    render(<RankedRunner currency='EUR' stake={0.405} account='broker-minimum' block='' buy={buy} />);
+    fireEvent.change(screen.getByLabelText(/Stop loss/), { target: { value: '0.51' } });
+    fireEvent.change(screen.getByLabelText(/Take profit/), { target: { value: '1' } });
+    await finishRun(0, 'Run stopped. Session P/L 1 EUR');
+    expect(compare.mock.calls.map(([, , stake]) => stake)).toEqual([0.41, 0.5]);
+    expect(buy.mock.calls[0][0]).toMatchObject({ stake: 0.5 });
+});
+
 it.each([
     ['fixed', [10, 10, 10, 4.99]],
     ['martingale', [10, 17, 7.99]],

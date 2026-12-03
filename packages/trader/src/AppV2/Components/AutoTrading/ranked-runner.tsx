@@ -14,7 +14,7 @@ import {
     sendInsightRequest,
     waitForInsightRequest,
 } from './tick-insights-data';
-import type { TInsightTrade } from './tick-insights-data';
+import type { TInsightTrade, TMarketData } from './tick-insights-data';
 
 type Props = {
     currency: string;
@@ -36,6 +36,7 @@ type ContractPerformance = { trade: TInsightTrade; wins: number; settled: number
 const rankSelections = { all: [0, 1, 2], topTwo: [0, 1], first: [0], second: [1], third: [2] };
 const ROUND_SPACING_MS = 7000;
 const ROUNDS_PER_ANALYSIS = 3;
+const MINIMUM_USD_STAKE = 0.35;
 const ANALYSIS_COOLDOWN_MS = 25000;
 const RECONNECT_CHECK_MS = 1000;
 const INITIAL_TIMEOUT_RETRY_MS = 2000;
@@ -53,13 +54,34 @@ const contractGroupLabel = (group: RankedContractGroup) => {
     }
 };
 
+const rejectedStakeMinimum = (error: unknown, stake: number) => {
+    if (!error || typeof error !== 'object') return undefined;
+    const { code, details, params } = error as {
+        code?: string;
+        details?: { min_stake?: number | string };
+        params?: (number | string)[];
+    };
+    const minimum = Number(details?.min_stake ?? (code === 'StakeTooLow' ? params?.[3] : params?.[0]));
+    if ((code === 'StakeTooLow' || code === 'StakeLimits') && Number.isFinite(minimum) && minimum > stake) {
+        return minimum;
+    }
+    return code === 'StakeTooLow' ? Infinity : undefined;
+};
+
 export default function RankedRunner({
     currency, symbol, stake: defaultStake, account, block, reconnecting = false, buy,
 }: Props) {
     const ws = useWS();
     const [initialStake, setInitialStake] = React.useState<string>();
-    const stake = Number(initialStake ?? defaultStake);
     const decimals = getDecimalPlaces(currency);
+    const scale = 10 ** decimals;
+    const minimumStake = currency === 'USD' ? Math.ceil(MINIMUM_USD_STAKE * scale) : 1;
+    const requestedStake = Number(initialStake ?? defaultStake);
+    const stakeUnits = Math.round(Number(new Intl.NumberFormat('en', {
+        maximumFractionDigits: decimals,
+        useGrouping: false,
+    }).format(requestedStake)) * scale);
+    const stake = Math.max(stakeUnits, minimumStake) / scale;
     const [loss, setLoss] = React.useState('');
     const [target, setTarget] = React.useState<string>();
     const takeProfit = target ?? (stake > 0 ? String(Number((3 * stake).toFixed(decimals))) : '');
@@ -77,12 +99,14 @@ export default function RankedRunner({
     const [cooldownSeconds, setCooldownSeconds] = React.useState<number>();
     const cancelCooldown = React.useRef<() => void>();
     const current = React.useRef<AbortController>();
+    const planning = React.useRef<AbortController>();
     const stopping = React.useRef(false);
     const latest = React.useRef({ block, reconnecting, buy, ws });
     latest.current = { block, reconnecting, buy, ws };
     React.useEffect(
         () => () => {
             current.current?.abort();
+            planning.current?.abort();
             reviewDecision.current?.();
         },
         []
@@ -92,8 +116,8 @@ export default function RankedRunner({
         if (current.current || !ws || block || reconnecting) return;
         const sl = Number(loss),
             tp = Number(takeProfit);
-        if (!Number.isFinite(stake) || stake <= 0 || Number(stake.toFixed(decimals)) !== stake) {
-            setStatus(localize('Enter a positive initial stake with valid currency precision.'));
+        if (requestedStake <= 0 || !Number.isSafeInteger(stakeUnits)) {
+            setStatus(localize('Enter a valid positive initial stake.'));
             return;
         }
         if (!(Number.isFinite(sl) && sl > 0 && Number.isFinite(tp) && tp > 0)) {
@@ -102,8 +126,12 @@ export default function RankedRunner({
         }
         const controller = new AbortController();
         const { signal } = controller;
+        const plan = new AbortController();
+        const planSignal = plan.signal;
         current.current = controller;
+        planning.current = plan;
         stopping.current = false;
+        if (requestedStake !== stake) setInitialStake(String(stake));
         setRankings(undefined);
         setLastRound(undefined);
         setRunning(true);
@@ -145,6 +173,7 @@ export default function RankedRunner({
                     );
                 let net = 0,
                     amount = stake;
+                let minimumTradeUnits = minimumStake;
                 const performanceByRank = new Map<number, ContractPerformance>();
                 const replacementRanks = new Set<number>();
                 let nextRoundAt = 0;
@@ -161,7 +190,7 @@ export default function RankedRunner({
                 };
                 const skipped = new Set<string>();
                 const round = (value: number) => Number(value.toFixed(decimals));
-                const minorUnits = (value: number) => Math.round(value * 10 ** decimals);
+                const minorUnits = (value: number) => Math.round(value * scale);
                 const decideRound = (
                     placedStake: number,
                     roundProfit: number,
@@ -176,15 +205,15 @@ export default function RankedRunner({
                             roundProfit: minorUnits(roundProfit),
                             net: minorUnits(net),
                             results,
-                        }, signal),
+                        }, planSignal),
                         localize('FancyTrading decisions are unavailable.')
-                    );
-                const floorStake = (value: number) => {
-                    const rounded = round(value);
-                    return rounded > value ? round(rounded - 10 ** -decimals) : rounded;
-                };
-                const budgetLimit = floorStake(sl);
-                const stopLimit = budgetLimit < sl ? budgetLimit : round(budgetLimit - 10 ** -decimals);
+                    ).catch(error => {
+                        if (planSignal.aborted) return undefined;
+                        throw error;
+                    });
+                const roundedLimit = round(sl);
+                const stopLimit = minorUnits(roundedLimit) - Number(roundedLimit >= sl);
+                const remainingBudget = () => Math.min(stopLimit, minorUnits(net) + stopLimit);
                 const matchesFilter = ({ trade }: RankedQuote) => {
                     const group = rankedContractGroup(trade.candidate);
                     return !!group && (!onlyGroup || group === onlyGroup) && group !== excludeGroup;
@@ -195,10 +224,10 @@ export default function RankedRunner({
                     replacementRanks.delete(rank);
                     return reserves.splice(index, 1)[0];
                 };
-                await decideRound(stake, 0, []);
+                if (remainingBudget() >= minimumTradeUnits) await decideRound(stake, 0, []);
                 while (!signal.aborted && !stopping.current) {
-                    const remaining = Math.min(stopLimit, round(net + stopLimit));
-                    if (net >= tp || remaining <= 0) break;
+                    const remaining = remainingBudget();
+                    if (net >= tp || remaining < minimumTradeUnits) break;
                     if (latest.current.reconnecting) {
                         setStatus(localize('Waiting for Deriv to reconnect before the next round.'));
                         await waitWithCountdown(RECONNECT_CHECK_MS);
@@ -230,12 +259,26 @@ export default function RankedRunner({
                         setStatus('Comparing live contracts. Session P/L ' + net + ' ' + currency);
                         let pick: RankedQuote | undefined;
                         let compared: RankedQuote[] = [];
+                        const comparisonStake = Math.min(Math.max(minimumTradeUnits, minorUnits(amount)), remaining) / scale;
+                        let proposalCount = 0;
+                        const rejectedMinimums: number[] = [];
                         try {
                             pick = await selectRankedTrade(
-                                payload => waitForInsightRequest(send(payload), 'Comparison request timed out.'),
+                                async payload => {
+                                    const response = await waitForInsightRequest<TMarketData>(
+                                        send(payload),
+                                        'Comparison request timed out.'
+                                    );
+                                    if (payload.proposal === 1) {
+                                        proposalCount++;
+                                        const minimum = rejectedStakeMinimum(response?.error, comparisonStake);
+                                        if (minimum !== undefined) rejectedMinimums.push(minimum);
+                                    }
+                                    return response;
+                                },
                                 currency,
-                                Math.min(amount, remaining),
-                                signal,
+                                comparisonStake,
+                                planSignal,
                                 skipped,
                                 quotes => {
                                     compared = quotes;
@@ -244,6 +287,7 @@ export default function RankedRunner({
                                 [...performanceByRank.values()].map(({ trade }) => trade)
                             );
                         } catch (error) {
+                            if (planSignal.aborted) break;
                             if (latest.current.reconnecting) continue;
                             if (error instanceof InsightRequestTimeout) {
                                 await retryAfterTimeout(localize('Comparison timed out. Retrying shortly.'));
@@ -259,6 +303,13 @@ export default function RankedRunner({
                             quote => !skipped.has(rankedTradeKey(quote.trade))
                         );
                         if (!available.length) {
+                            if (proposalCount > 0 && rejectedMinimums.length === proposalCount) {
+                                const minimum = Math.min(...rejectedMinimums);
+                                const roundedMinimum = minorUnits(minimum);
+                                minimumTradeUnits = roundedMinimum + Number(roundedMinimum / scale < minimum);
+                                if (minimumTradeUnits <= remaining) continue;
+                                break;
+                            }
                             skipped.clear();
                             setStatus(
                                 'No eligible live quote at this stake. Retrying. Session P/L ' + net + ' ' + currency
@@ -284,9 +335,9 @@ export default function RankedRunner({
                             return quote ? [{ rank, quote }] : [];
                         });
                     }
-                    const eligible = topQuotes.filter(
-                        ({ rank, quote }) => rankSelections[rankSelection].includes(rank) && matchesFilter(quote)
-                    );
+                    const eligible = topQuotes
+                        .filter(({ rank, quote }) => rankSelections[rankSelection].includes(rank) && matchesFilter(quote))
+                        .slice(0, Math.floor(remaining / minimumTradeUnits));
                     if (!eligible.length) {
                         setRankings(topQuotes);
                         topQuotes = [];
@@ -296,8 +347,10 @@ export default function RankedRunner({
                         await waitWithCountdown(10000);
                         continue;
                     }
-                    const roundStake = Math.min(amount, floorStake(remaining / eligible.length));
-                    if (roundStake <= 0) break;
+                    const roundStake = Math.min(
+                        Math.max(minimumTradeUnits, minorUnits(amount)),
+                        Math.floor(remaining / eligible.length)
+                    ) / scale;
                     for (const slot of topQuotes) {
                         const { quote } = slot;
                         if (quote.trade.stake === roundStake) continue;
@@ -502,10 +555,10 @@ export default function RankedRunner({
                     if (purchased && !signal.aborted) {
                         net = round(net + batchProfit);
                         setLastRound({ number: ++settledRounds, profit: batchProfit, net });
-                        if (stopping.current || net >= tp || net <= -stopLimit) break;
+                        if (stopping.current || net >= tp || remainingBudget() < minimumTradeUnits) break;
                         const decision = await decideRound(roundStake, batchProfit, settledContracts);
-                        if (signal.aborted || stopping.current) break;
-                        amount = decision.nextStake / 10 ** decimals;
+                        if (!decision || signal.aborted || stopping.current) break;
+                        amount = decision.nextStake / scale;
                         for (const rank of decision.dropRanks) {
                             const contract = performanceByRank.get(rank);
                             if (!contract) continue;
@@ -532,7 +585,7 @@ export default function RankedRunner({
                     if (rateLimited && !signal.aborted && !stopping.current) {
                         setStatus(localize('Deriv is limiting quotes. Retrying when the limit clears.'));
                         await waitWithCountdown(Math.max(getInsightCooldown(), REQUEST_SPACING_MS));
-                    } else if (quoteTimedOut && !signal.aborted && !stopping.current && net < tp && net > -stopLimit) {
+                    } else if (quoteTimedOut && !signal.aborted && !stopping.current && net < tp && remainingBudget() >= minimumTradeUnits) {
                         await retryAfterTimeout(localize('The quote request timed out. Retrying shortly.'));
                     }
                 }
@@ -543,6 +596,7 @@ export default function RankedRunner({
                 setStatus(error instanceof Error ? error.message : 'Run stopped. Check Positions and Reports.');
         } finally {
             current.current = undefined;
+            planning.current = undefined;
             if (!signal.aborted) {
                 setReview(undefined);
                 setRunning(false);
@@ -651,6 +705,7 @@ export default function RankedRunner({
                 onClick={() => {
                     if (running) {
                         stopping.current = true;
+                        planning.current?.abort();
                         cancelCooldown.current?.();
                         reviewDecision.current?.();
                         setReview(undefined);
