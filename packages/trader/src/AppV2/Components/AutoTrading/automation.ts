@@ -195,6 +195,11 @@ export const isFixedStakeStrategy = (strategy: Strategy): boolean =>
     ['fixed', 'fixedstake', 'flat', 'flatstake', 'constant', 'constantstake'].includes(
         strategy.strategy_id.toLowerCase().replace(/[^a-z0-9]/g, '')
     );
+export const isDalembertStrategy = (strategy?: Strategy): boolean =>
+    !!strategy &&
+    [strategy.strategy_id, strategy.display_name].some(
+        name => typeof name === 'string' && name.toLowerCase().replace(/[^a-z0-9]/g, '').includes('dalembert')
+    );
 export const supportsFixedMultiplier = (strategy: Strategy): boolean => {
     if (!/martingale/i.test(strategy.strategy_id)) return false;
     const schema = getRunParameterSchema(strategy);

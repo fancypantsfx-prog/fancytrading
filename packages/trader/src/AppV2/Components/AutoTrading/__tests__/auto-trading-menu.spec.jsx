@@ -151,6 +151,7 @@ beforeEach(() => {
     mockHost.client.loginid = 'VRTC123';
     mockStrategy.supported_contract_types = ['CALL', 'PUT'];
     mockStrategy.strategy_id = 'martingale';
+    mockStrategy.display_name = 'Martingale';
     mockStrategy.parameters = {
         multiplier: { type: 'number', default: 2 },
         max_stake: { type: 'number', default: 40 },
@@ -498,6 +499,55 @@ const reviewFancyTrade = async (candidate = 'CALL', automatic = true, recoverSta
     expect(mockSend.mock.calls.some(([request]) => request.auto_start)).toBe(false);
 };
 
+it.each(['Automatic settings', 'Fancy Finder'])('edits and sends the advertised D’Alembert parameters from %s', async view => {
+    mockStrategy.strategy_id = 'd_alembert';
+    mockStrategy.display_name = 'D’Alembert';
+    mockStrategy.parameters = {
+        type: 'object',
+        additionalProperties: false,
+        required: ['initial_stake', 'unit', 'take_profit', 'stop_loss'],
+        properties: {
+            initial_stake: { type: 'string' },
+            unit: { type: 'number', title: 'Stake unit', exclusiveMinimum: 0 },
+            max_stake: { type: 'string', default: '40' },
+            take_profit: { type: 'string' },
+            stop_loss: { type: 'string' },
+        },
+    };
+
+    if (view === 'Automatic settings') {
+        render(<AutoTrading />);
+        await waitReady();
+        const menu = await openMenu();
+        const config = within(menu);
+        expect(config.getByRole('heading', { name: 'Stake recovery' })).toBeVisible();
+        expect(config.getByLabelText('Stake unit *')).toBeVisible();
+        fireEvent.change(config.getByLabelText('Stake unit *'), { target: { value: '2' } });
+        fireEvent.change(config.getByLabelText('Maximum stake'), { target: { value: '30' } });
+        setLimit(menu, 'Take profit', '15');
+        setLimit(menu, 'Stop loss', '25');
+        fireEvent.click(config.getByRole('button', { name: 'Done' }));
+        startAndConfirm();
+    } else {
+        await reviewFancyTrade('CALL', true);
+        const review = within(screen.getByRole('region', { name: 'Review automatic run' }));
+        expect(review.getByLabelText('Automatic strategy')).toHaveValue('d_alembert');
+        const confirm = review.getByRole('button', { name: 'Confirm and start run' });
+        fireEvent.change(review.getByLabelText(/Required run take profit/), { target: { value: '15' } });
+        expect(confirm).toBeDisabled();
+        fireEvent.change(review.getByLabelText('Stake unit *'), { target: { value: '2' } });
+        expect(review.getByLabelText('Maximum stake')).toHaveValue(40);
+        fireEvent.change(review.getByLabelText('Maximum stake'), { target: { value: '30' } });
+        fireEvent.click(confirm);
+    }
+
+    await waitFor(() => expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({
+        auto_start: 1,
+        strategy_id: 'd_alembert',
+        strategy_parameters: { initial_stake: '10', unit: 2, max_stake: '30', take_profit: '15', stop_loss: '25' },
+    })));
+});
+
 it('omits accumulators from the FancyTrading contract menu', async () => {
     render(
         <FancyTradingDialogContext.Provider value={{ open: true, setOpen: jest.fn() }}>
@@ -646,7 +696,7 @@ it('submits all three ranked purchases before confirmation and tracks a partiall
         fireEvent.click(panel.getByRole('button', { name: 'Start trading' }));
         await waitFor(() => expect([...purchases.keys()].sort()).toEqual([...markets].sort()));
         expect(select.mock.calls.map(([, , stake]) => stake)).toEqual([10]);
-        expect(processPurchase.mock.calls.map(([, stake]) => stake)).toEqual([9.99, 9.99, 9.99]);
+        expect(processPurchase.mock.calls.map(([, stake]) => stake)).toEqual([10, 10, 10]);
         purchases.get('R_75').resolve({ buy: { contract_id: 3 } });
         purchases.get('R_25').reject(new Error('Connection interrupted'));
         purchases.get('R_50').resolve({ buy: { contract_id: 1 } });

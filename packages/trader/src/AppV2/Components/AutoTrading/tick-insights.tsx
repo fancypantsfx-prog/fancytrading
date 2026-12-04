@@ -19,6 +19,7 @@ import type { TInsightRun, TInsightStrategyOption, TInsightTrade, TTickInsights 
 import RankedRunner from './ranked-runner';
 import MenuHelp from './menu-help';
 import InsightsCompare, { candidateLabel } from './insights-compare';
+import { ParameterField } from './parameter-field';
 import type { TCompareSetup } from './insights-compare';
 import './tick-insights.scss';
 
@@ -37,6 +38,11 @@ type TFinderReport = {
     settings?: string;
 };
 const finderTickOptions = Array.from({ length: 20 }, (_, index) => index + 1);
+const strategyParameterDefaults = (option?: TInsightStrategyOption): Record<string, string> | undefined =>
+    option?.parameterFields &&
+    Object.fromEntries(
+        option.parameterFields.flatMap(({ name, defaultValue }) => (defaultValue === undefined ? [] : [[name, defaultValue]]))
+    );
 const finderContracts = {
     rise_fall: ['CALL', 'PUT'],
     even_odd: ['DIGITEVEN', 'DIGITODD'],
@@ -344,6 +350,7 @@ const InsightsPanel = ({
                       takeProfit,
                       strategyId: strategy?.id ?? '',
                       multiplier: strategy?.multiplier?.defaultValue,
+                      parameterValues: strategyParameterDefaults(strategy),
                   }
                 : undefined,
         });
@@ -463,7 +470,10 @@ const InsightsPanel = ({
                 !valid_stop_loss ||
                 (selected_strategy.requiresTakeProfit && run.takeProfit === undefined) ||
                 (run.takeProfit !== undefined && (!Number.isFinite(run.takeProfit) || run.takeProfit <= 0)) ||
-                (!!selected_strategy.multiplier && !run.multiplier));
+                (!!selected_strategy.multiplier && !run.multiplier) ||
+                !!selected_strategy.parameterFields?.some(({ name, required }) =>
+                    required && !run.parameterValues?.[name]?.trim()
+                ));
         return (
             <section ref={review_ref} tabIndex={-1} className='tick-insights__review' aria-label={title}>
                 <h3>{title}</h3>
@@ -484,6 +494,7 @@ const InsightsPanel = ({
                                             strategyId: e.target.value,
                                             multiplier: option?.multiplier?.defaultValue,
                                             maxStake: undefined,
+                                            parameterValues: strategyParameterDefaults(option),
                                         },
                                     });
                                 }}
@@ -537,7 +548,9 @@ const InsightsPanel = ({
                                 />
                             </label>
                         )}
-                        {(selected_strategy?.requiresTakeProfit || run.takeProfit !== undefined) && (
+                        {(selected_strategy?.requiresTakeProfit ||
+                            selected_strategy?.supportsTakeProfit ||
+                            run.takeProfit !== undefined) && (
                             <label>
                                 {selected_strategy?.requiresTakeProfit
                                     ? localize('Required run take profit')
@@ -560,6 +573,27 @@ const InsightsPanel = ({
                                     }
                                 />
                             </label>
+                        )}
+                        {!!selected_strategy?.parameterFields?.length && (
+                            <div className='tick-insights__strategy-fields'>
+                                {selected_strategy.parameterFields.map(({ name, definition, required }) => (
+                                    <ParameterField
+                                        key={`${run.strategyId}:${name}`}
+                                        name={name}
+                                        definition={definition}
+                                        required={required}
+                                        disabled={busy}
+                                        value={run.parameterValues?.[name]}
+                                        onChange={value => {
+                                            const parameterValues = { ...run.parameterValues };
+                                            if (value === undefined) delete parameterValues[name];
+                                            else parameterValues[name] = value;
+                                            setDraft({ trade, run: { ...run, parameterValues } });
+                                            setError('');
+                                        }}
+                                    />
+                                ))}
+                            </div>
                         )}
                     </div>
                 )}

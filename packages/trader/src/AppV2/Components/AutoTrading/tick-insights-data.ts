@@ -1,5 +1,6 @@
 import { fetchTickInsights } from '@deriv/api';
 import type { TPremiumAccess } from '@deriv/api';
+import type { ParameterSchema } from './automation';
 
 type TSample = { hits: number; count: number };
 export type TFamily = 'accumulator' | 'digital';
@@ -54,6 +55,7 @@ export type TInsightRun = TInsightTrade & {
     strategyId: string;
     multiplier?: string;
     maxStake?: string;
+    parameterValues?: Record<string, string>;
 };
 
 export type TInsightStrategyOption = {
@@ -61,8 +63,15 @@ export type TInsightStrategyOption = {
     label: string;
     description?: string;
     requiresTakeProfit: boolean;
+    supportsTakeProfit?: boolean;
     multiplier?: { defaultValue: string };
     maxStake: boolean;
+    parameterFields?: {
+        name: string;
+        definition: ParameterSchema;
+        required: boolean;
+        defaultValue?: string;
+    }[];
 };
 
 export type TInsightPreset = { stake: number; ticks: number; stopLoss: number; takeProfit?: number };

@@ -3,6 +3,8 @@ import { fetchRankedRound } from '@deriv/api';
 import { getDecimalPlaces, useWS } from '@deriv/shared';
 import { localize } from '@deriv-com/translations';
 import { candidateLabel } from './insights-compare';
+import { RankedContracts } from './ranked-contracts';
+import type { RankedContractPosition, RankedRunContract } from './ranked-contracts';
 import type { RankedContractGroup, RankedQuote } from './ranked-trade';
 import { fresh, rankedContractGroup, rankedTradeKey, selectRankedTrade } from './ranked-trade';
 import {
@@ -96,6 +98,7 @@ export default function RankedRunner({
     const [running, setRunning] = React.useState(false);
     const [status, setStatus] = React.useState('');
     const [lastRound, setLastRound] = React.useState<{ number: number; profit: number; net: number }>();
+    const [contracts, setContracts] = React.useState<RankedRunContract[]>([]);
     const [cooldownSeconds, setCooldownSeconds] = React.useState<number>();
     const cancelCooldown = React.useRef<() => void>();
     const current = React.useRef<AbortController>();
@@ -134,6 +137,7 @@ export default function RankedRunner({
         if (requestedStake !== stake) setInitialStake(String(stake));
         setRankings(undefined);
         setLastRound(undefined);
+        setContracts([]);
         setRunning(true);
         const send = (payload: Record<string, unknown>) => (latest.current.ws ?? ws).send(payload);
 
@@ -173,7 +177,7 @@ export default function RankedRunner({
                     );
                 let net = 0,
                     amount = stake;
-                let minimumTradeUnits = minimumStake;
+                let minimumTradeUnits = Math.max(stakeUnits, minimumStake);
                 const performanceByRank = new Map<number, ContractPerformance>();
                 const replacementRanks = new Set<number>();
                 let nextRoundAt = 0;
@@ -212,7 +216,7 @@ export default function RankedRunner({
                         throw error;
                     });
                 const roundedLimit = round(sl);
-                const stopLimit = minorUnits(roundedLimit) - Number(roundedLimit >= sl);
+                const stopLimit = minorUnits(roundedLimit) - Number(roundedLimit > sl);
                 const remainingBudget = () => Math.min(stopLimit, minorUnits(net) + stopLimit);
                 const matchesFilter = ({ trade }: RankedQuote) => {
                     const group = rankedContractGroup(trade.candidate);
@@ -465,6 +469,10 @@ export default function RankedRunner({
                             open.set(id, quote);
                             pending--;
                             saveOutstanding();
+                            if (!signal.aborted) {
+                                const contract = { id, round: settledRounds + 1, trade: quote.trade };
+                                setContracts(previous => [contract, ...previous]);
+                            }
                         })
                     );
                     const rateLimited = purchases.some(
@@ -509,7 +517,7 @@ export default function RankedRunner({
                             if (signal.aborted) break;
                             const response = await sendInsightRequest<{
                                 error?: { message: string };
-                                proposal_open_contract?: { contract_id: number; is_sold: number; profit: number };
+                                proposal_open_contract?: RankedContractPosition;
                             }>(
                                 payload => waitForInsightRequest(send(payload), 'Settlement request timed out.'),
                                 { proposal_open_contract: 1, contract_id: Number(id) },
@@ -530,7 +538,11 @@ export default function RankedRunner({
                             timeoutRetryMs = INITIAL_TIMEOUT_RETRY_MS;
                             const position = response?.proposal_open_contract;
                             if (response?.error) throw new Error(response.error.message);
-                            if (position && String(position.contract_id) === id && Number(position.is_sold) === 1) {
+                            if (!position || String(position.contract_id) !== id || signal.aborted) continue;
+                            setContracts(previous => previous.map(contract =>
+                                contract.id === id ? { ...contract, position } : contract
+                            ));
+                            if (Number(position.is_sold) === 1) {
                                 if (position.profit == null || !Number.isFinite(Number(position.profit)))
                                     throw new Error('Invalid settlement amount.');
                                 const profit = Number(position.profit);
@@ -729,6 +741,7 @@ export default function RankedRunner({
             {cooldownSeconds !== undefined && (
                 <p role='timer'>{localize('Next request in {{seconds}} s', { seconds: String(cooldownSeconds) })}</p>
             )}
+            {!!contracts.length && <RankedContracts contracts={contracts} reconnecting={reconnecting} decimals={decimals} />}
             <section className='tick-insights__rankings'>
                 <h3>{localize('Top 3 contracts')}</h3>
                 {rankings?.length ? (

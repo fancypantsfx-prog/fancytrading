@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, configure, fireEvent, render, screen } from '@testing-library/react';
+import { act, configure, fireEvent, render, screen, within } from '@testing-library/react';
 import { fetchRankedRound } from '@deriv/api';
 import RankedRunner from '../ranked-runner';
 import { selectRankedTrade } from '../ranked-trade';
@@ -13,8 +13,12 @@ jest.mock('../ranked-trade', () => ({
     selectRankedTrade: jest.fn(),
 }));
 const mockSend = jest.fn();
+const mockSubscribe = jest.fn();
 jest.mock('@deriv/api', () => ({ fetchRankedRound: jest.fn() }));
-jest.mock('@deriv/shared', () => ({ getDecimalPlaces: () => 2, useWS: () => ({ send: mockSend }) }));
+jest.mock('@deriv/shared', () => ({
+    getDecimalPlaces: () => 2,
+    useWS: () => ({ send: mockSend, subscribeProposalOpenContract: mockSubscribe }),
+}));
 jest.mock('../tick-insights-data', () => ({
     ...jest.requireActual('../tick-insights-data'),
     getInsightCooldown: jest.fn(jest.requireActual('../tick-insights-data').getInsightCooldown),
@@ -25,6 +29,7 @@ jest.mock('../tick-insights-data', () => ({
 configure({ asyncUtilTimeout: 5000 });
 
 beforeEach(() => {
+    mockSubscribe.mockReset();
     jest.mocked(fetchRankedRound).mockReset().mockImplementation(async ({ baseStake }) => ({
         nextStake: baseStake,
         dropRanks: [],
@@ -48,27 +53,76 @@ const finishRun = async (duration: number, status: string) => {
     }
 };
 
-it('stops before another scan when only two cents are left under the stop loss', async () => {
+it.each(['fixed', 'martingale'])('%s reduces each batch as the budget falls and stops at the initial stake floor', async method => {
     mockRankings(['CALL', 'DIGITEVEN', 'DIGITOVER:5']);
     const compare = jest.mocked(selectRankedTrade);
     compare.mockClear();
     mockSend.mockImplementation(async ({ contract_id }) => ({
-        proposal_open_contract: { contract_id, is_sold: 1, profit: -6.66 },
+        proposal_open_contract: { contract_id, is_sold: 1, profit: contract_id === 5 ? 3 : -5 },
     }));
     let id = 0;
     const buy = jest.fn(async (_trade, _signal, guard) => {
         guard();
         return String(++id);
     });
-    render(<RankedRunner currency='USD' stake={10} account='exhausted-budget' block='' buy={buy} />);
-    fireEvent.change(screen.getByLabelText(/Stop loss/), { target: { value: '20' } });
-    await finishRun(40000, 'Run stopped. Session P/L -19.98 USD');
-    expect(buy.mock.calls.map(([trade]) => trade.stake)).toEqual([6.66, 6.66, 6.66]);
+    render(<RankedRunner currency='USD' stake={5} account='exhausted-budget' block='' buy={buy} />);
+    fireEvent.change(screen.getByLabelText('Strategy'), { target: { value: method } });
+    fireEvent.change(screen.getByLabelText(/Stop loss/), { target: { value: '26' } });
+    await finishRun(40000, 'Run stopped. Session P/L -22 USD');
+    expect(buy.mock.calls.map(([trade]) => [trade.symbol, trade.stake])).toEqual([
+        ['Market 1', 5], ['Market 2', 5], ['Market 3', 5],
+        ['Market 1', 5], ['Market 2', 5],
+        ['Market 1', 5],
+    ]);
     expect(compare).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('timer')).not.toBeInTheDocument();
 });
 
-it('buys only the contracts the remaining budget can fund at a valid stake', async () => {
+it('shows broker updates for each run contract and keeps the final result after stopping', async () => {
+    jest.useFakeTimers();
+    try {
+        mockRankings(['CALL']);
+        const unsubscribe = jest.fn();
+        mockSubscribe.mockReturnValue({ unsubscribe });
+        let settled = false;
+        mockSend.mockImplementation(async ({ contract_id }) => ({
+            proposal_open_contract: settled
+                ? { contract_id, is_sold: 1, profit: 3, exit_spot: '104.00' }
+                : { contract_id, is_sold: 0 },
+        }));
+        const buy = jest.fn(async (_trade, _signal, guard) => {
+            guard();
+            return '701';
+        });
+        render(<RankedRunner currency='USD' stake={5} account='live-positions' block='' buy={buy} />);
+        fireEvent.change(screen.getByLabelText(/Stop loss/), { target: { value: '20' } });
+        fireEvent.change(screen.getByLabelText(/Take profit/), { target: { value: '3' } });
+        await act(async () => fireEvent.click(screen.getByText('Start trading')));
+
+        const contracts = within(screen.getByRole('region', { name: 'Run contracts' }));
+        expect(contracts.getByRole('link', { name: '#701' })).toHaveAttribute('href', '/contract/701');
+        expect(contracts.getByText('Open')).toBeInTheDocument();
+        expect(mockSubscribe).toHaveBeenCalledWith(701, expect.any(Function), { fancytrading_insights: true });
+        const receive = mockSubscribe.mock.calls[0][1];
+        act(() => receive({ proposal_open_contract: { contract_id: 702, profit: 99 } }));
+        expect(contracts.queryByText('99.00 USD')).not.toBeInTheDocument();
+        act(() => receive({ proposal_open_contract: { contract_id: '701', entry_spot: '100.00', current_spot: '102.50', profit: '1.25' } }));
+        expect(contracts.getByText('102.50')).toBeInTheDocument();
+        expect(contracts.getByText('1.25 USD')).toBeInTheDocument();
+
+        settled = true;
+        await act(async () => jest.advanceTimersByTimeAsync(1000));
+        expect(contracts.getByText('Won')).toBeInTheDocument();
+        expect(contracts.getByText('104.00')).toBeInTheDocument();
+        expect(contracts.getByText('3.00 USD')).toBeInTheDocument();
+        expect(screen.getByText('Run stopped. Session P/L 3 USD')).toBeInTheDocument();
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+    } finally {
+        jest.useRealTimers();
+    }
+});
+
+it('stops before requesting quotes if the budget is below the initial stake', async () => {
     mockRankings(['CALL', 'DIGITEVEN', 'DIGITOVER:5']);
     mockSend.mockResolvedValue({ proposal_open_contract: { contract_id: 1, is_sold: 1, profit: 1 } });
     const buy = jest.fn(async (_trade, _signal, guard) => {
@@ -78,9 +132,8 @@ it('buys only the contracts the remaining budget can fund at a valid stake', asy
     render(<RankedRunner currency='USD' stake={10} account='one-affordable-rank' block='' buy={buy} />);
     fireEvent.change(screen.getByLabelText(/Stop loss/), { target: { value: '0.61' } });
     fireEvent.change(screen.getByLabelText(/Take profit/), { target: { value: '1' } });
-    await finishRun(0, 'Run stopped. Session P/L 1 USD');
-    expect(buy).toHaveBeenCalledTimes(1);
-    expect(buy.mock.calls[0][0]).toMatchObject({ stake: 0.6, symbol: 'Market 1' });
+    await finishRun(0, 'Run stopped. Session P/L 0 USD');
+    expect(buy).not.toHaveBeenCalled();
 });
 
 it('cancels ranking requests when the run is stopped manually', async () => {
@@ -129,9 +182,9 @@ it('rounds the requested stake and retries at the broker minimum when it fits th
 });
 
 it.each([
-    ['fixed', [10, 10, 10, 4.99]],
-    ['martingale', [10, 17, 7.99]],
-])('settles each purchase and adjusts the stake using %s', async (method, expectedStakes) => {
+    ['fixed', [10, 10, 10], -30],
+    ['martingale', [10, 17], -27],
+])('settles each purchase and adjusts the stake using %s', async (method, expectedStakes, net) => {
     const decisions = jest.mocked(fetchRankedRound);
     if (method === 'martingale') {
         decisions.mockResolvedValueOnce({ nextStake: 1000, dropRanks: [] });
@@ -162,18 +215,18 @@ it.each([
     expect(screen.getByLabelText('Strategy')).toHaveValue('fixed');
     fireEvent.change(screen.getByLabelText('Strategy'), { target: { value: method } });
     fireEvent.change(screen.getByLabelText(/Stop loss/), { target: { value: '35' } });
-    await finishRun(39000, 'Run stopped. Session P/L -34.99 USD');
+    await finishRun(39000, `Run stopped. Session P/L ${net} USD`);
     expect(stakes).toEqual(expectedStakes);
     expect(localStorage.getItem('fancy-ranked-purchase:demo-test')).toBeNull();
 });
 
 it.each([
-    ['automatic', 30, 9.99],
-    ['automatic', 29, 9.66],
-    ['automatic', 5, 1.66],
-    ['semi-automatic', 29, 9.66],
-] as const)('%s buys within the stop loss of %i before checking settlement', async (mode, loss, expectedStake) => {
-    const markets = ['Market 1', 'Market 2', 'Market 3'];
+    ['automatic', 30, 3],
+    ['automatic', 29, 2],
+    ['automatic', 10, 1],
+    ['semi-automatic', 29, 2],
+] as const)('%s buys within the stop loss of %i before checking settlement', async (mode, loss, contracts) => {
+    const markets = ['Market 1', 'Market 2', 'Market 3'].slice(0, contracts);
     mockRankings(['CALL', 'CALL', 'CALL']);
     const bought: string[] = [];
     const buy = jest.fn(async (trade, _signal, guard) => {
@@ -196,13 +249,13 @@ it.each([
     fireEvent.change(screen.getByLabelText('Execution mode'), { target: { value: mode } });
     fireEvent.click(screen.getByText('Start trading'));
     if (mode === 'semi-automatic') {
-        const buyAll = await screen.findByRole('button', { name: 'Buy all 3' });
+        const buyAll = await screen.findByRole('button', { name: 'Buy both' });
         expect(buy).not.toHaveBeenCalled();
         fireEvent.click(buyAll);
     }
     await screen.findByText(`Run stopped. Session P/L ${markets.length * 2} USD`);
     expect(bought).toEqual(markets);
-    expect(buy.mock.calls.map(([trade]) => trade.stake)).toEqual([expectedStake, expectedStake, expectedStake]);
+    expect(buy.mock.calls.map(([trade]) => trade.stake)).toEqual(markets.map(() => 10));
     expect(mockSend).toHaveBeenCalledTimes(markets.length);
     expect(localStorage.getItem(`fancy-ranked-purchase:${account}`)).toBeNull();
 });
@@ -327,12 +380,12 @@ const mockRankings = (candidates: string[], expectedReturns = candidates.map(() 
 };
 
 it.each([
-    ['all', 45, [4.99], -44.97, ['Market 1', 'Market 2', 'Market 3']],
-    ['topTwo', 35, [7.49], -34.98, ['Market 1', 'Market 2']],
-    ['third', 25, [10, 4.99], -24.99, ['Market 3']],
+    ['all', 45, -40, ['Market 1', 'Market 2', 'Market 3']],
+    ['topTwo', 35, -30, ['Market 1', 'Market 2']],
+    ['third', 25, -20, ['Market 3']],
 ] as const)(
-    'preserves the %s selection after settlement and adjusts only the stake',
-    async (ranks, loss, nextStakes, net, markets) => {
+    'reduces the %s selection after settlement without changing the selected ranks',
+    async (ranks, loss, net, markets) => {
         mockRankings(['CALL', 'DIGITEVEN', 'DIGITOVER:5']);
         const purchased: [string, number][] = [];
         mockSend.mockImplementation(async ({ contract_id }) => ({
@@ -347,10 +400,7 @@ it.each([
         fireEvent.change(screen.getByLabelText(/Stop loss/), { target: { value: String(loss) } });
         fireEvent.change(screen.getByLabelText('Rank selection'), { target: { value: ranks } });
         await finishRun(14000, `Run stopped. Session P/L ${net} USD`);
-        expect(purchased).toEqual([
-            ...markets.map(market => [market, 10]),
-            ...nextStakes.flatMap(next => markets.map(market => [market, next])),
-        ]);
+        expect(purchased).toEqual([...markets, markets[0]].map(market => [market, 10]));
     }
 );
 
@@ -414,7 +464,7 @@ it.each(['automatic', 'semi-automatic'])(
     }
 );
 
-it('keeps the combined stake below the stop loss after a profitable round', async () => {
+it('keeps the combined stake within the stop loss after a profitable round', async () => {
     mockRankings(['CALL', 'DIGITOVER:5', 'DIGITEVEN']);
     mockSend.mockImplementation(async ({ contract_id }) => ({
         proposal_open_contract: { contract_id, is_sold: 1, profit: 2 },
@@ -428,7 +478,7 @@ it('keeps the combined stake below the stop loss after a profitable round', asyn
     fireEvent.change(screen.getByLabelText(/Stop loss/), { target: { value: '30' } });
     fireEvent.change(screen.getByLabelText(/Take profit/), { target: { value: '10' } });
     await finishRun(7000, 'Run stopped. Session P/L 12 USD');
-    expect(buy.mock.calls.map(([trade]) => trade.stake)).toEqual(Array(6).fill(9.99));
+    expect(buy.mock.calls.map(([trade]) => trade.stake)).toEqual(Array(6).fill(10));
 });
 
 it.each([false, true])(

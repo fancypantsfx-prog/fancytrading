@@ -29,7 +29,7 @@ const mockSend = jest.fn(async (request: Record<string, unknown>) => {
     return { proposal: { ask_price: 10, payout: 18 } };
 });
 
-it('stars a finder result and applies multiple durations to both comparison setups', async () => {
+it.each(['Buy once', 'Review automatic'] as const)('applies multiple comparison durations before %s', async action => {
     (fetchPremiumAccess as jest.Mock).mockResolvedValue({ access: 'free' });
     (fetchTickInsights as jest.Mock).mockImplementation(async ({ ticks, candidate }) => ({
         access: { access: 'free' },
@@ -56,7 +56,17 @@ it('stars a finder result and applies multiple durations to both comparison setu
         <FancyTradingDialogContext.Provider
             value={{ open: true, setOpen: jest.fn() }}
         >
-            <TickInsights {...props} initial_candidate='DIGITOVER:4' />
+            <TickInsights
+                {...props}
+                initial_candidate='DIGITOVER:4'
+                getStrategies={action === 'Buy once' ? props.getStrategies : () => [{
+                    id: 'd_alembert',
+                    label: 'D’Alembert',
+                    requiresTakeProfit: false,
+                    maxStake: false,
+                    parameterFields: [{ name: 'unit', definition: { type: 'number' }, required: true, defaultValue: '1' }],
+                }]}
+            />
         </FancyTradingDialogContext.Provider>
     );
     expect(await screen.findByRole('button', { name: 'Compare (0)' })).toBeInTheDocument();
@@ -70,8 +80,20 @@ it('stars a finder result and applies multiple durations to both comparison setu
     const result = within(heading.closest('article') as HTMLElement);
     expect(await result.findByText(/Max consecutive losses/)).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /Digit Over 4 · 5 ticks/ })).toBeInTheDocument();
-    fireEvent.click(result.getByRole('button', { name: 'Buy once' }));
-    expect(screen.getByRole('region', { name: 'Review one contract' })).toHaveTextContent('1 ticks');
+    fireEvent.click(result.getByRole('button', { name: action }));
+    if (action === 'Buy once') {
+        expect(screen.getByRole('region', { name: 'Review one contract' })).toHaveTextContent('1 ticks');
+    } else {
+        const review = within(screen.getByRole('region', { name: 'Review automatic run' }));
+        expect(review.getByLabelText('Unit *')).toHaveValue(1);
+        fireEvent.change(review.getByLabelText('Unit *'), { target: { value: '3' } });
+        fireEvent.change(review.getByLabelText(/Run stop loss/), { target: { value: '25' } });
+        fireEvent.click(review.getByRole('button', { name: 'Confirm and start run' }));
+        await waitFor(() => expect(props.onStart).toHaveBeenCalledWith(
+            expect.objectContaining({ strategyId: 'd_alembert', ticks: 1, parameterValues: { unit: '3' } }),
+            expect.any(AbortSignal)
+        ));
+    }
     expect(props.onBuy).not.toHaveBeenCalled();
 });
 jest.mock('@deriv/shared', () => ({
